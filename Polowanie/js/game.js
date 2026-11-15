@@ -161,9 +161,11 @@ window.addEventListener("error", (event) => {
   const netConns = [null, null];
   let netSelf = "";
   let netSeated = false;
-  let netBroker = "hivemq";
+  let netBroker = "pokoje";
   let pendingSave = null;
   let localSocket = null;
+  let roomSocket = null;
+  let roomReady = false;
   const cutWoods = [];
   const appliedCuts = new Set();
   const guestIds = [null, null];
@@ -3195,6 +3197,7 @@ window.addEventListener("error", (event) => {
       document.getElementById("net-log")?.classList.add("open");
       try { if (mqttClient) mqttClient.end(true); } catch (e) {}
       try { if (localSocket) localSocket.close(); } catch (e) {}
+      try { if (roomSocket) roomSocket.close(); } catch (e) {}
       try { if (netPeer) netPeer.destroy(); } catch (e) {}
       return;
     }
@@ -3229,7 +3232,17 @@ window.addEventListener("error", (event) => {
   let netKicked = false;
   let netFireBurst = 0;
 
+  function sendRoom(obj) {
+    if (roomSocket && roomSocket.readyState === 1) {
+      roomSocket.send(JSON.stringify({ t: "msg", d: obj }));
+    }
+  }
+
   function netUp(obj) {
+    if (netBroker === "pokoje") {
+      sendRoom(obj);
+      return;
+    }
     if (netBroker === "local") {
       if (localSocket && localSocket.readyState === 1) localSocket.send(JSON.stringify({ ch: "up", msg: obj }));
       return;
@@ -3244,6 +3257,10 @@ window.addEventListener("error", (event) => {
   }
 
   function netDown(obj) {
+    if (netBroker === "pokoje") {
+      sendRoom(obj);
+      return;
+    }
     if (netBroker === "local") {
       if (localSocket && localSocket.readyState === 1) localSocket.send(JSON.stringify({ ch: "down", msg: obj }));
       return;
@@ -3272,7 +3289,7 @@ window.addEventListener("error", (event) => {
       return;
     }
     if (netRole !== "guest" || netKicked) return;
-    if (!netSeated && netAcc >= 0.3) {
+    if (!netSeated && netAcc >= 0.3 && (netBroker !== "pokoje" || roomReady)) {
       netAcc = 0;
       netUp({ type: "hello", id: netSelf });
     }
@@ -6555,10 +6572,10 @@ window.addEventListener("error", (event) => {
       const title = document.querySelector(".hud .title");
       if (title) {
         title.textContent = want
-          ? "Polowanie\nv147"
-          : "Strzelanina na Łące w Tucznie u Taty i Zosi v147";
+          ? "Polowanie\nv148"
+          : "Strzelanina na Łące w Tucznie u Taty i Zosi v148";
       }
-      document.title = want ? "Polowanie v147" : "Strzelanina na Łące w Tucznie u Taty i Zosi v147";
+      document.title = want ? "Polowanie v148" : "Strzelanina na Łące w Tucznie u Taty i Zosi v148";
       setMusic(musicOn);
       const boarButton = document.getElementById("boars-toggle");
       if (boarButton) {
@@ -6691,7 +6708,7 @@ window.addEventListener("error", (event) => {
     document.getElementById("mode-join")?.addEventListener("click", () => pickMode("join"));
     const pickBroker = (name) => {
       netBroker = name;
-      for (const id of ["broker-emqx", "broker-hivemq", "broker-webrtc", "broker-local", "join-broker-emqx", "join-broker-hivemq", "join-broker-webrtc", "join-broker-local"]) {
+      for (const id of ["broker-pokoje", "broker-emqx", "broker-hivemq", "broker-webrtc", "broker-local", "join-broker-pokoje", "join-broker-emqx", "join-broker-hivemq", "join-broker-webrtc", "join-broker-local"]) {
         const button = document.getElementById(id);
         if (button) button.classList.toggle("picked", id.endsWith(name));
       }
@@ -6700,10 +6717,12 @@ window.addEventListener("error", (event) => {
       if (hostField) hostField.hidden = name !== "local";
       if (joinField) joinField.hidden = name !== "local";
     };
+    document.getElementById("broker-pokoje")?.addEventListener("click", () => pickBroker("pokoje"));
     document.getElementById("broker-emqx")?.addEventListener("click", () => pickBroker("emqx"));
     document.getElementById("broker-hivemq")?.addEventListener("click", () => pickBroker("hivemq"));
     document.getElementById("broker-webrtc")?.addEventListener("click", () => pickBroker("webrtc"));
     document.getElementById("broker-local")?.addEventListener("click", () => pickBroker("local"));
+    document.getElementById("join-broker-pokoje")?.addEventListener("click", () => pickBroker("pokoje"));
     document.getElementById("join-broker-emqx")?.addEventListener("click", () => pickBroker("emqx"));
     document.getElementById("join-broker-hivemq")?.addEventListener("click", () => pickBroker("hivemq"));
     document.getElementById("join-broker-webrtc")?.addEventListener("click", () => pickBroker("webrtc"));
@@ -6724,6 +6743,45 @@ window.addEventListener("error", (event) => {
       netConn = null;
       netConns[0] = null;
       netConns[1] = null;
+      if (netBroker === "pokoje") {
+        roomReady = false;
+        try { if (roomSocket) roomSocket.close(); } catch (e) {}
+        roomSocket = new WebSocket("wss://pokoje.opensite.duckdns.org/");
+        roomSocket.onopen = () => {
+          if (role === "host") roomSocket.send(JSON.stringify({ t: "create" }));
+          else roomSocket.send(JSON.stringify({ t: "join", room: netCode }));
+        };
+        roomSocket.onmessage = (event) => {
+          let data = null;
+          try { data = JSON.parse(event.data); } catch (e) { return; }
+          if (!data) return;
+          if (data.t === "created" || data.t === "joined") {
+            if (data.room) netCode = data.room;
+            if (data.you) netSelf = data.you;
+            roomReady = true;
+            if (data.t === "created") netLog("Kod pokoju: " + netCode + " · Pokoje");
+            else {
+              netLog("Połączono. Czekam na grę.");
+              netUp({ type: "hello", id: netSelf });
+            }
+            return;
+          }
+          if (data.t === "msg" && data.d) {
+            if (role === "host") takeGuestMsg(data.d);
+            else takeHostMsg(data.d);
+            return;
+          }
+          if (data.t === "error" || data.error) {
+            netLog("Pokój: " + (data.error || data.d || "odmowa"));
+            document.getElementById("net-log")?.classList.add("open");
+          }
+        };
+        roomSocket.onerror = () => {
+          netLog("Serwer pokoi nie odpowiada.");
+          document.getElementById("net-log")?.classList.add("open");
+        };
+        return true;
+      }
       if (netBroker === "webrtc") {
         if (typeof Peer !== "function") {
           netLog("Brak WebRTC. Odśwież stronę.");
@@ -6978,7 +7036,12 @@ window.addEventListener("error", (event) => {
     document.getElementById("net-join")?.addEventListener("click", () => joinNet());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return;
-      if (netRole === "guest" && netCode && (!mqttClient || !mqttClient.connected)) joinNet();
+      if (netRole !== "guest" || !netCode || netKicked) return;
+      if (netBroker === "pokoje") {
+        if (!roomSocket || roomSocket.readyState !== 1) joinNet();
+        return;
+      }
+      if ((netBroker === "hivemq" || netBroker === "emqx") && (!mqttClient || !mqttClient.connected)) joinNet();
     });
     syncPhone();
     window.addEventListener("resize", syncPhone);
